@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#3370ff">
+  <title>任务清单</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <h1>任务清单</h1>
+      <div class="header-actions">
+        <button id="btn-export" class="btn-text" type="button">导出日历</button>
+        <button id="btn-install" class="btn-text hidden" type="button">安装到主屏幕</button>
+        <button id="btn-notify" class="btn-text" type="button">开启通知</button>
+      </div>
+    </header>
+
+    <!-- 添加 / 编辑任务 -->
+    <section class="card form-card">
+      <form id="task-form">
+        <input type="hidden" id="task-id">
+
+        <label class="field">
+          <span class="field-label">任务</span>
+          <input type="text" id="task-title" placeholder="要做什么？例如：交机器学习实验报告" required>
+        </label>
+
+        <label class="field">
+          <span class="field-label">截止时间</span>
+          <input type="datetime-local" id="task-deadline" required>
+        </label>
+
+        <div class="extra-grid">
+          <label class="field">
+            <span class="field-label">优先级</span>
+            <select id="task-priority">
+              <option value="normal">普通</option>
+              <option value="high">重要</option>
+              <option value="low">不着急</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">标签</span>
+            <input type="text" id="task-tags" placeholder="作业, 课程（逗号分隔）">
+          </label>
+          <label class="field">
+            <span class="field-label">重复</span>
+            <select id="task-repeat">
+              <option value="none">不重复</option>
+              <option value="weekly">每周重复</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label">子任务（每行一条）</span>
+          <textarea id="task-subtasks" rows="2" placeholder="写正文&#10;排版&#10;交打印版"></textarea>
+        </label>
+
+        <div class="remind-box">
+          <label class="switch-row">
+            <input type="checkbox" id="remind-enabled" checked>
+            <span>截止前提醒我</span>
+          </label>
+
+          <div id="remind-detail" class="remind-detail">
+            <div class="remind-grid">
+              <label class="field">
+                <span class="field-label">提前</span>
+                <div class="inline-input">
+                  <input type="number" id="remind-days" min="0" max="30" value="3">
+                  <span class="unit">天</span>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">提醒时刻</span>
+                <input type="time" id="remind-time" value="19:00">
+              </label>
+              <label class="field">
+                <span class="field-label">提醒方式</span>
+                <select id="remind-repeat">
+                  <option value="once">只提醒一次</option>
+                  <option value="daily">每天提醒直到截止</option>
+                </select>
+              </label>
+            </div>
+            <p id="remind-preview" class="remind-preview"></p>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" id="btn-submit" class="btn-primary">添加任务</button>
+          <button type="button" id="btn-cancel" class="btn-text hidden">取消编辑</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 页面内提醒条 -->
+    <div id="alert-area"></div>
+
+    <!-- 任务列表 -->
+    <section>
+      <div class="list-header">
+        <h2>进行中</h2>
+        <span id="active-count" class="count-badge">0</span>
+      </div>
+      <ul id="active-list" class="task-list"></ul>
+      <p id="active-empty" class="empty-tip">还没有任务，先加一个吧。</p>
+    </section>
+
+    <section>
+      <div class="list-header">
+        <h2>已完成</h2>
+        <span id="done-count" class="count-badge">0</span>
+      </div>
+      <ul id="done-list" class="task-list done-list"></ul>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
