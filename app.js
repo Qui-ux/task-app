@@ -50,6 +50,11 @@ function fingerprint(t) {
   return JSON.stringify(rest);
 }
 
+// 数组指纹：比较整份任务列表，逐条忽略提醒记录和改动时间
+function arrayFingerprint(list) {
+  return JSON.stringify((list || []).map((t) => fingerprint(t)));
+}
+
 // ---------- 时间工具 ----------
 function formatDate(d) {
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -640,8 +645,8 @@ async function syncNow(manual) {
     // 3. 三路合并
     const base = getBase();
     const result = mergeThreeWay(base, tasks, remote);
-    const changed = fingerprint(result.tasks) !== fingerprint(tasks) ||
-                    fingerprint(result.tasks) !== fingerprint(remote);
+    const changed = arrayFingerprint(result.tasks) !== arrayFingerprint(tasks) ||
+                    arrayFingerprint(result.tasks) !== arrayFingerprint(remote);
 
     // 4. 有变化才推（避免无意义的 API 调用）
     if (changed || !file) {
