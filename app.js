@@ -4,6 +4,10 @@
  */
 
 const STORAGE_KEY = "taskApp.tasks.v1";
+const TOKEN_KEY = "taskApp.sync.token";
+const BASE_KEY = "taskApp.sync.base";
+const GIST_KEY = "taskApp.sync.gistId";
+const SYNC_MARK = "task-app-sync-v1"; // Gist 描述里的固定标记，用来找到自己的那份
 
 // ---------- 数据 ----------
 let tasks = loadTasks();
@@ -20,10 +24,30 @@ function loadTasks() {
 
 function saveTasks() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+  scheduleSync(); // 有 Token 且联网时，改动后自动同步
 }
 
 function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// 改动追踪：同步靠 updatedAt 判断谁改得晚
+function touch(task) {
+  task.updatedAt = new Date().toISOString();
+  return task;
+}
+
+// 墓碑删除：不物理删，同步时才能把"删除"这个动作传到云端
+function tombstone(task) {
+  task.deletedAt = new Date().toISOString();
+  touch(task);
+}
+
+// 指纹：比较两条任务内容是否一致（忽略提醒记录，避免两端提醒状态不同被误判为冲突）
+function fingerprint(t) {
+  if (!t) return null;
+  const { remindedAt, updatedAt, ...rest } = t;
+  return JSON.stringify(rest);
 }
 
 // ---------- 时间工具 ----------
@@ -104,12 +128,13 @@ function fireReminder(task) {
 // ---------- 渲染 ----------
 function render() {
   const prioRank = { high: 0, normal: 1, low: 2 };
-  const active = tasks.filter((t) => !t.done).sort((a, b) => {
+  const visible = tasks.filter((t) => !t.deletedAt); // 墓碑不显示
+  const active = visible.filter((t) => !t.done).sort((a, b) => {
     const pa = prioRank[a.priority || "normal"] ?? 1;
     const pb = prioRank[b.priority || "normal"] ?? 1;
     return pa - pb || a.deadline.localeCompare(b.deadline);
   });
-  const done = tasks.filter((t) => t.done).sort((a, b) => b.deadline.localeCompare(a.deadline));
+  const done = visible.filter((t) => t.done).sort((a, b) => b.deadline.localeCompare(a.deadline));
 
   renderList("active-list", active, false);
   renderList("done-list", done, true);
@@ -253,6 +278,7 @@ function toggleDone(id) {
     task.deadline = `${formatDate(d)}T${hh}:${mm}`;
     task.remindedAt = {};
     task.subtasks = (task.subtasks || []).map((s) => ({ ...s, done: false }));
+    touch(task);
     alerts.push({
       id: uid(),
       note: `「${task.title}」是每周重复任务，已顺延到 ${formatDeadline(task.deadline)}，子任务已重置`,
@@ -264,6 +290,7 @@ function toggleDone(id) {
   }
 
   task.done = !task.done;
+  touch(task);
   saveTasks();
   render();
 }
@@ -274,6 +301,7 @@ function toggleSubtask(taskId, subId) {
   const sub = (task.subtasks || []).find((s) => s.id === subId);
   if (sub) {
     sub.done = !sub.done;
+    touch(task);
     saveTasks();
     render();
   }
@@ -283,7 +311,7 @@ function removeTask(id) {
   const task = tasks.find((t) => t.id === id);
   if (!task) return;
   if (!confirm(`确定删除「${task.title}」吗？`)) return;
-  tasks = tasks.filter((t) => t.id !== id);
+  tombstone(task); // 墓碑代替物理删除，删除动作才能同步
   saveTasks();
   render();
 }
@@ -336,6 +364,7 @@ form.addEventListener("submit", (e) => {
       task.subtasks = mergeSubtasks(task.subtasks, data.subtaskTitles);
       task.remind = data.remind;
       task.remindedAt = {}; // 改了提醒设置，重置提醒记录
+      touch(task);
     }
   } else {
     tasks.push({
@@ -349,6 +378,7 @@ form.addEventListener("submit", (e) => {
       remind: data.remind,
       done: false,
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       remindedAt: {},
     });
   }
@@ -454,12 +484,288 @@ document.getElementById("btn-notify").addEventListener("click", async () => {
   checkReminders();
 });
 
+// ---------- 云端同步（GitHub Secret Gist） ----------
+let syncing = false;
+let syncTimer = null;
+
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function getBase() {
+  try {
+    return JSON.parse(localStorage.getItem(BASE_KEY)) || [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setBase(list) {
+  localStorage.setItem(BASE_KEY, JSON.stringify(list));
+}
+
+// 三路合并：base=上次同步的快照，local=本机，remote=云端
+// 规则：只有一边改过 → 直接用改过的；两边都改且不同 → 保留两份（云端副本）
+function mergeThreeWay(base, local, remote) {
+  const byId = (list) => {
+    const m = {};
+    (list || []).forEach((t) => { if (t && t.id) m[t.id] = t; });
+    return m;
+  };
+  const b = byId(base), l = byId(local), r = byId(remote);
+  const ids = new Set([...Object.keys(b), ...Object.keys(l), ...Object.keys(r)]);
+  const merged = [];
+  let conflicts = 0;
+
+  ids.forEach((id) => {
+    const bt = b[id], lt = l[id], rt = r[id];
+    const bFp = fingerprint(bt);
+    const lChanged = !!lt && fingerprint(lt) !== bFp;
+    const rChanged = !!rt && fingerprint(rt) !== bFp;
+
+    if (!lChanged && !rChanged) {
+      const pick = lt || rt;
+      if (pick) merged.push(pick);
+      return;
+    }
+    if (lChanged && !rChanged) { merged.push(lt); return; }
+    if (!lChanged && rChanged) { merged.push(rt); return; }
+
+    // 两边都改过
+    if (!lt || !rt) { merged.push(lt || rt); return; }
+    if (fingerprint(lt) === fingerprint(rt)) { merged.push(lt); return; }
+
+    // 有一边删除 → 删除优先，避免已删任务复活
+    if (lt.deletedAt || rt.deletedAt) {
+      merged.push(touch({ ...(lt.deletedAt ? lt : rt), deletedAt: new Date().toISOString() }));
+      return;
+    }
+
+    // 真冲突：本地保留原样，云端改成新 id 的副本
+    merged.push(lt);
+    const copy = JSON.parse(JSON.stringify(rt));
+    copy.id = uid();
+    copy.title = `${rt.title}（云端副本）`;
+    copy.updatedAt = new Date().toISOString();
+    merged.push(copy);
+    conflicts++;
+  });
+
+  return { tasks: merged, conflicts };
+}
+
+function setSyncStatus(text, kind) {
+  const el = document.getElementById("sync-status");
+  if (!el) return;
+  el.textContent = text;
+  el.className = "sync-status" + (kind ? " " + kind : "");
+}
+
+async function ghRequest(path, token, options = {}) {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${token}`,
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  if (options.body) headers["Content-Type"] = "application/json";
+  const res = await fetch("https://api.github.com" + path, { ...options, headers });
+  if (!res.ok) {
+    let msg = String(res.status);
+    try {
+      const j = await res.json();
+      msg = j.message || msg;
+    } catch (e) { /* 忽略解析失败 */ }
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+async function syncNow(manual) {
+  const token = getToken();
+  if (!token) {
+    if (manual) {
+      setSyncStatus("请先填 Token", "error");
+      alerts.push({ id: uid(), note: "同步失败：还没有配置 GitHub Token。" });
+      renderAlerts();
+    }
+    return;
+  }
+  if (syncing) return;
+  if (navigator.onLine === false) {
+    setSyncStatus("离线中，联网后自动同步", "warn");
+    return;
+  }
+
+  syncing = true;
+  setSyncStatus("同步中…");
+  try {
+    // 1. 找到自己的 gist（找不到就建一个 Secret Gist）
+    let gistId = localStorage.getItem(GIST_KEY);
+    let gist = null;
+    if (gistId) {
+      try {
+        gist = await ghRequest("/gists/" + gistId, token);
+      } catch (e) {
+        gist = null; // 被删了就重新找
+      }
+    }
+    if (!gist) {
+      const list = await ghRequest("/gists?per_page=100", token);
+      gist = (list || []).find((g) => (g.description || "").includes(SYNC_MARK));
+      if (!gist) {
+        gist = await ghRequest("/gists", token, {
+          method: "POST",
+          body: JSON.stringify({
+            description: SYNC_MARK + " 任务清单同步数据（请勿删除）",
+            public: false,
+            files: { "tasks.json": { content: JSON.stringify({ version: 1, tasks: [] }) } },
+          }),
+        });
+      }
+      gistId = gist.id;
+      localStorage.setItem(GIST_KEY, gistId);
+    }
+
+    // 2. 读云端任务
+    let remote = [];
+    const file = gist.files && gist.files["tasks.json"];
+    if (file) {
+      const content = file.truncated
+        ? await (await fetch(file.raw_url)).text()
+        : file.content;
+      const parsed = JSON.parse(content);
+      remote = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+    }
+
+    // 3. 三路合并
+    const base = getBase();
+    const result = mergeThreeWay(base, tasks, remote);
+    const changed = fingerprint(result.tasks) !== fingerprint(tasks) ||
+                    fingerprint(result.tasks) !== fingerprint(remote);
+
+    // 4. 有变化才推（避免无意义的 API 调用）
+    if (changed || !file) {
+      await ghRequest("/gists/" + gistId, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          files: { "tasks.json": { content: JSON.stringify({ version: 1, tasks: result.tasks }) } },
+        }),
+      });
+    }
+
+    tasks = result.tasks;
+    saveTasksRaw();
+    setBase(JSON.parse(JSON.stringify(result.tasks)));
+
+    const time = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    setSyncStatus(`已同步 ${time} · ${tasks.filter((t) => !t.deletedAt).length} 条任务`, "ok");
+
+    if (result.conflicts > 0) {
+      alerts.push({
+        id: uid(),
+        note: `发现 ${result.conflicts} 条冲突，已保留两份（带"云端副本"字样），请手动合并后删除多余的一条。`,
+      });
+    }
+    if (manual || result.conflicts > 0) renderAlerts();
+    render();
+  } catch (e) {
+    const msg = String(e.message || e);
+    let tip = msg;
+    if (msg.includes("401")) tip = "Token 无效或已过期，请重新生成";
+    else if (msg.includes("403")) tip = "权限不足：Token 需要勾选 gist";
+    else if (msg.includes("Failed to fetch")) tip = "连不上 GitHub，检查网络";
+    setSyncStatus("同步失败：" + tip, "error");
+    if (manual) {
+      alerts.push({ id: uid(), note: "同步失败：" + tip });
+      renderAlerts();
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+// 存任务但不触发同步（同步内部用，避免递归）
+function saveTasksRaw() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+}
+
+function scheduleSync() {
+  if (!getToken()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(false), 2500); // 改动后 2.5 秒推一次
+}
+
+// ---------- 同步设置面板 ----------
+const syncPanel = document.getElementById("sync-panel");
+const tokenInput = document.getElementById("sync-token");
+
+function updateSyncUI() {
+  const has = !!getToken();
+  tokenInput.value = getToken();
+  document.getElementById("btn-sync-now").disabled = !has;
+  document.getElementById("btn-sync-clear").disabled = !has;
+  setSyncStatus(has ? "已配置 Token，随时可同步" : "未配置 Token", has ? "warn" : "");
+}
+
+document.getElementById("btn-sync-panel").addEventListener("click", () => {
+  syncPanel.classList.toggle("hidden");
+});
+
+document.getElementById("btn-sync-save").addEventListener("click", async () => {
+  const val = tokenInput.value.trim();
+  if (!val) {
+    setSyncStatus("请先粘贴 Token", "error");
+    tokenInput.focus();
+    return;
+  }
+  if (!/^gh[pousr]_/.test(val)) {
+    if (!confirm("Token 通常以 ghp_ 或 github_pat_ 开头。确定要用这个值吗？")) return;
+  }
+  localStorage.setItem(TOKEN_KEY, val);
+  updateSyncUI();
+  await syncNow(true);
+});
+
+document.getElementById("btn-sync-now").addEventListener("click", () => syncNow(true));
+
+document.getElementById("btn-sync-clear").addEventListener("click", () => {
+  if (!confirm("清除本机保存的 Token？任务数据不会删除。")) return;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(BASE_KEY);
+  localStorage.removeItem(GIST_KEY);
+  updateSyncUI();
+  alerts.push({ id: uid(), note: "已清除本机 Token，自动同步已停止。任务数据仍保存在本地。" });
+  renderAlerts();
+});
+
+// 导出 JSON 备份（本地全量数据，含墓碑，可保留删除记录）
+document.getElementById("btn-backup").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), tasks }, null, 2)],
+    { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `任务清单备份-${formatDate(new Date())}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+// 联网 / 回到页面时自动同步
+window.addEventListener("online", () => { if (getToken()) syncNow(false); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && getToken()) syncNow(false);
+});
+
 // ---------- 启动 ----------
 render();
 updateRemindUI();
 updateNotifyBtn();
+updateSyncUI();
 checkReminders();
 setInterval(checkReminders, 30 * 1000); // 每 30 秒检查一次
+if (getToken()) {
+  syncNow(false);                          // 打开页面先拉一次
+  setInterval(() => syncNow(false), 3 * 60 * 1000); // 每 3 分钟轮询一次
+}
 
 // ---------- 导出日历 .ics（半自动同步到系统日历） ----------
 function escICS(s) {

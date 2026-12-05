@@ -3,7 +3,7 @@
  * 这样改了代码刷新就能更新，同时保证离线能打开。
  */
 
-const CACHE_NAME = "task-app-v1";
+const CACHE_NAME = "task-app-v2";
 const ASSETS = [
   "./",
   "./index.html",

@@ -15,6 +15,7 @@
     <header class="app-header">
       <h1>任务清单</h1>
       <div class="header-actions">
+        <button id="btn-sync-panel" class="btn-text" type="button">同步设置</button>
         <button id="btn-export" class="btn-text" type="button">导出日历</button>
         <button id="btn-install" class="btn-text hidden" type="button">安装到主屏幕</button>
         <button id="btn-notify" class="btn-text" type="button">开启通知</button>
@@ -99,6 +100,38 @@
           <button type="button" id="btn-cancel" class="btn-text hidden">取消编辑</button>
         </div>
       </form>
+    </section>
+
+    <!-- 同步设置面板 -->
+    <section id="sync-panel" class="card sync-card hidden">
+      <h2>云端同步</h2>
+      <p class="sync-note">Token 只存在当前浏览器里，不会上传到任何服务器，也不会写进代码。</p>
+
+      <label class="field">
+        <span class="field-label">GitHub Token（只需 gist 权限）</span>
+        <input type="password" id="sync-token" placeholder="ghp_ 开头，生成后只显示一次" autocomplete="off">
+      </label>
+
+      <div class="sync-actions">
+        <button id="btn-sync-save" class="btn-primary" type="button">保存并同步</button>
+        <button id="btn-sync-now" class="btn-text" type="button">立即同步</button>
+        <button id="btn-backup" class="btn-text" type="button">导出 JSON 备份</button>
+        <button id="btn-sync-clear" class="btn-text danger" type="button">清除 Token</button>
+      </div>
+
+      <p id="sync-status" class="sync-status">未配置 Token</p>
+      <p class="sync-note">工作原理：任务始终存在本地；有网时自动与你的私密 Gist 双向同步。两端都改过同一条任务时，会保留两份让你自己选，不会静默覆盖。</p>
+
+      <details class="sync-help">
+        <summary>怎么生成 Token？</summary>
+        <ol>
+          <li>GitHub 右上角头像 → Settings</li>
+          <li>左侧最底部 Developer settings → Personal access tokens → Tokens (classic)</li>
+          <li>Generate new token (classic)，Note 填 task-app，Expiration 选 90 days</li>
+          <li>权限只勾 <code>gist</code> 一项 → Generate token</li>
+          <li>复制 ghp_ 开头的字符串，填到上面</li>
+        </ol>
+      </details>
     </section>
 
     <!-- 页面内提醒条 -->
